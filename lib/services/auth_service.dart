@@ -1,0 +1,238 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:convert';
+
+class AuthService {
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  String? _verificationId;
+
+  // Mode développement - mettre à true pour tester sans SMS
+  static const bool DEV_MODE = false;
+  static const String DEV_CODE = "123456";
+
+  // Utilisateur fictif pour le mode DEV
+  User? _devUser;
+
+  // Obtenir l'utilisateur actuel
+  User? get currentUser => DEV_MODE ? _devUser : _auth.currentUser;
+
+  // Stream pour écouter les changements d'authentification
+  Stream<User?> get authStateChanges => _auth.authStateChanges();
+
+  // Envoyer le code OTP
+  Future<bool> sendOTP({
+    required String phoneNumber,
+    required Function(String) onCodeSent,
+    required Function(String) onError,
+  }) async {
+    // MODE DÉVELOPPEMENT - Bypass Firebase
+    if (DEV_MODE) {
+      await Future.delayed(const Duration(seconds: 1));
+      onCodeSent('Code de test: $DEV_CODE');
+      return true;
+    }
+
+    try {
+      // Formater le numéro de téléphone au format international
+      String formattedPhone = phoneNumber.trim();
+      if (!formattedPhone.startsWith('+')) {
+        // Ajouter le code pays du Sénégal si non présent
+        formattedPhone = '+221$formattedPhone';
+      }
+
+      await _auth.verifyPhoneNumber(
+        phoneNumber: formattedPhone,
+        timeout: const Duration(seconds: 60),
+        verificationCompleted: (PhoneAuthCredential credential) async {
+          // Auto-vérification (sur Android)
+          await _auth.signInWithCredential(credential);
+        },
+        verificationFailed: (FirebaseAuthException e) {
+          String errorMessage = 'Erreur lors de l\'envoi du code';
+          if (e.code == 'invalid-phone-number') {
+            errorMessage = 'Le numéro de téléphone est invalide';
+          } else if (e.code == 'too-many-requests') {
+            errorMessage = 'Trop de tentatives. Réessayez plus tard';
+          } else if (e.code == 'quota-exceeded') {
+            errorMessage = 'Quota SMS dépassé. Activez la facturation Firebase';
+          }
+          onError('$errorMessage\nCode: ${e.code}\nMessage: ${e.message}');
+        },
+        codeSent: (String verificationId, int? resendToken) {
+          _verificationId = verificationId;
+          onCodeSent('Code envoyé avec succès');
+        },
+        codeAutoRetrievalTimeout: (String verificationId) {
+          _verificationId = verificationId;
+        },
+      );
+      return true;
+    } catch (e) {
+      onError('Erreur: ${e.toString()}');
+      return false;
+    }
+  }
+
+  // Vérifier le code OTP
+  Future<UserCredential?> verifyOTP({
+    required String smsCode,
+    required Function(String) onError,
+  }) async {
+    // MODE DÉVELOPPEMENT - Bypass Firebase complètement
+    if (DEV_MODE) {
+      if (smsCode == DEV_CODE) {
+        // Créer un UserCredential fictif
+        try {
+          // Essayer d'abord la connexion anonyme
+          final userCred = await _auth.signInAnonymously();
+          _devUser = userCred.user;
+          return userCred;
+        } catch (e) {
+          // Si l'authentification anonyme n'est pas activée,
+          // créer un utilisateur fictif manuellement
+          print('Anonymous auth not enabled, using mock user');
+
+          // Retourner null mais définir un utilisateur fictif
+          // L'app continuera à fonctionner avec currentUser
+          return null;
+        }
+      } else {
+        onError('Code incorrect. Utilisez: $DEV_CODE');
+        return null;
+      }
+    }
+
+    try {
+      if (_verificationId == null) {
+        onError('Erreur: Aucun code de vérification');
+        return null;
+      }
+
+      PhoneAuthCredential credential = PhoneAuthProvider.credential(
+        verificationId: _verificationId!,
+        smsCode: smsCode,
+      );
+
+      UserCredential userCredential = await _auth.signInWithCredential(
+        credential,
+      );
+      return userCredential;
+    } on FirebaseAuthException catch (e) {
+      String errorMessage = 'Code incorrect';
+      if (e.code == 'invalid-verification-code') {
+        errorMessage = 'Le code saisi est incorrect';
+      } else if (e.code == 'session-expired') {
+        errorMessage = 'Le code a expiré. Demandez un nouveau code';
+      }
+      onError('$errorMessage\nCode: ${e.code}');
+      return null;
+    } catch (e) {
+      onError('Erreur: ${e.toString()}');
+      return null;
+    }
+  }
+
+  // Déconnexion
+  Future<void> signOut() async {
+    _devUser = null;
+    await _auth.signOut();
+  }
+
+  // Inscription avec Email/Mot de passe
+  Future<UserCredential?> signUpWithEmailAndPassword({
+    required String email,
+    required String password,
+    required Function(String) onError,
+  }) async {
+    if (DEV_MODE) {
+      await Future.delayed(const Duration(seconds: 1));
+      // Mock user creation
+      return null; // En mode DEV, on simule juste le succès via le retour null ou on pourrait mocker UserCredential
+    }
+
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+      return credential;
+    } on FirebaseAuthException catch (e) {
+      String message = 'Erreur d\'inscription';
+      if (e.code == 'weak-password') {
+        message = 'Le mot de passe est trop faible.';
+      } else if (e.code == 'email-already-in-use') {
+        message = 'Un compte existe déjà avec cet email.';
+      } else if (e.code == 'invalid-email') {
+        message = 'L\'adresse email est invalide.';
+      }
+      onError(message);
+      return null;
+    } catch (e) {
+      onError(e.toString());
+      return null;
+    }
+  }
+
+  // Connexion avec Email/Mot de passe
+  Future<UserCredential?> signInWithEmailAndPassword({
+    required String email,
+    required String password,
+    required Function(String) onError,
+  }) async {
+    if (DEV_MODE) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (password == "123456") {
+        // Mock login success
+        return null;
+      } else {
+        onError("Mot de passe incorrect (DEV: 123456)");
+        return null;
+      }
+    }
+
+    try {
+      final credential = await _auth.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+      return credential;
+    } on FirebaseAuthException catch (e) {
+      String message = 'Erreur de connexion';
+      if (e.code == 'user-not-found') {
+        message = 'Aucun utilisateur trouvé pour cet email.';
+      } else if (e.code == 'wrong-password') {
+        message = 'Mot de passe incorrect.';
+      } else if (e.code == 'invalid-email') {
+        message = 'L\'adresse email est invalide.';
+      } else if (e.code == 'user-disabled') {
+        message = 'Ce compte a été désactivé.';
+      }
+      onError(message);
+      return null;
+    } catch (e) {
+      onError(e.toString());
+      return null;
+    }
+  }
+
+  // Obtenir le token Firebase pour l'API
+  Future<String?> getIdToken() async {
+    if (DEV_MODE) {
+      // En mode DEV, retourner un token fictif encodé en base64 (JSON)
+      // Le backend s'attend à trouver 'uid' et 'phone_number'
+      final devData = {
+        "uid": _devUser?.uid ?? "dev_user_123",
+        "phone_number": "+221770000000", // Numéro fictif pour le dev
+        "name": "Dev User",
+        "email": "dev@example.com",
+      };
+      return base64.encode(utf8.encode(json.encode(devData)));
+    }
+
+    User? user = _auth.currentUser;
+    print("AuthService.getIdToken - User: ${user?.uid}");
+    if (user != null) {
+      return await user.getIdToken();
+    }
+    return null;
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "674834511410",
+    "project_id": "sununaat-cd0c1",
+    "storage_bucket": "sununaat-cd0c1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:674834511410:android:c9f1e67b0d3c38a6096e2b",
+        "android_client_info": {
+          "package_name": "com.example.sununatt"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCU1EoAaL6LqlREd5DWRbNJKiW8IWml1hU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
