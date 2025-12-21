@@ -307,5 +307,62 @@ class AuthController {
             ]);
         }
     }
+
+    // Connexion avec numéro de téléphone et PIN
+    public function loginWithPin() {
+        try {
+            $data = json_decode(file_get_contents('php://input'), true);
+            
+            if (!isset($data['phone']) || !isset($data['pin'])) {
+                http_response_code(400);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Numéro de téléphone et PIN requis'
+                ]);
+                return;
+            }
+            
+            $phone = $data['phone'];
+            $pin = $data['pin'];
+
+            // 1. Trouver l'utilisateur par téléphone
+            $user = $this->userModel->getByPhone($phone);
+            
+            if (!$user) {
+                http_response_code(404);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'Numéro de téléphone non trouvé'
+                ]);
+                return;
+            }
+
+            // 2. Vérifier le PIN
+            $isValid = $this->userModel->verifyPin($user['id'], $pin);
+            
+            if ($isValid) {
+                http_response_code(200);
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Connexion réussie',
+                    'data' => $user
+                ]);
+            } else {
+                http_response_code(401);
+                echo json_encode([
+                    'success' => false,
+                    'message' => 'PIN incorrect'
+                ]);
+            }
+            
+        } catch(Exception $e) {
+            http_response_code(500);
+            echo json_encode([
+                'success' => false,
+                'message' => 'Erreur lors de la connexion',
+                'error' => $e->getMessage()
+            ]);
+        }
+    }
 }
 ?>

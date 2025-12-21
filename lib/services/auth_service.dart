@@ -3,14 +3,21 @@ import 'dart:convert';
 
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  String? _verificationId;
 
-  // Mode développement - mettre à true pour tester sans SMS
-  static const bool DEV_MODE = false;
+  // IMPORTANT: Static pour partager le verificationId entre toutes les instances
+  static String? _verificationId;
+
+  // ============================================
+  // MODE DÉVELOPPEMENT
+  // ============================================
+  // Mettre à TRUE pour tester sans envoyer de vrais SMS
+  // Le code OTP sera toujours "123456"
+  // Mettre à FALSE en production !
+  static const bool DEV_MODE = true;
   static const String DEV_CODE = "123456";
 
   // Utilisateur fictif pour le mode DEV
-  User? _devUser;
+  static User? _devUser;
 
   // Obtenir l'utilisateur actuel
   User? get currentUser => DEV_MODE ? _devUser : _auth.currentUser;
@@ -24,8 +31,12 @@ class AuthService {
     required Function(String) onCodeSent,
     required Function(String) onError,
   }) async {
+    print("=== AuthService.sendOTP ===");
+    print("Numéro original: $phoneNumber");
+
     // MODE DÉVELOPPEMENT - Bypass Firebase
     if (DEV_MODE) {
+      print("MODE DEV: Bypass Firebase");
       await Future.delayed(const Duration(seconds: 1));
       onCodeSent('Code de test: $DEV_CODE');
       return true;
@@ -38,15 +49,19 @@ class AuthService {
         // Ajouter le code pays du Sénégal si non présent
         formattedPhone = '+221$formattedPhone';
       }
+      print("Numéro formaté: $formattedPhone");
 
+      print("Appel Firebase verifyPhoneNumber...");
       await _auth.verifyPhoneNumber(
         phoneNumber: formattedPhone,
         timeout: const Duration(seconds: 60),
         verificationCompleted: (PhoneAuthCredential credential) async {
           // Auto-vérification (sur Android)
+          print("verificationCompleted: Auto-vérification Android");
           await _auth.signInWithCredential(credential);
         },
         verificationFailed: (FirebaseAuthException e) {
+          print("verificationFailed: ${e.code} - ${e.message}");
           String errorMessage = 'Erreur lors de l\'envoi du code';
           if (e.code == 'invalid-phone-number') {
             errorMessage = 'Le numéro de téléphone est invalide';
@@ -54,19 +69,26 @@ class AuthService {
             errorMessage = 'Trop de tentatives. Réessayez plus tard';
           } else if (e.code == 'quota-exceeded') {
             errorMessage = 'Quota SMS dépassé. Activez la facturation Firebase';
+          } else if (e.code == 'app-not-authorized') {
+            errorMessage =
+                'Application non autorisée. Vérifiez SHA-1/SHA-256 dans Firebase';
           }
           onError('$errorMessage\nCode: ${e.code}\nMessage: ${e.message}');
         },
         codeSent: (String verificationId, int? resendToken) {
+          print("codeSent: verificationId = $verificationId");
           _verificationId = verificationId;
           onCodeSent('Code envoyé avec succès');
         },
         codeAutoRetrievalTimeout: (String verificationId) {
+          print("codeAutoRetrievalTimeout: $verificationId");
           _verificationId = verificationId;
         },
       );
+      print("verifyPhoneNumber appelé avec succès");
       return true;
     } catch (e) {
+      print("Exception sendOTP: $e");
       onError('Erreur: ${e.toString()}');
       return false;
     }

@@ -9,7 +9,7 @@ class UserProvider extends ChangeNotifier {
   User? get user => _user;
   Map<String, dynamic>? get userData => _userData;
   bool get isLoading => _isLoading;
-  bool get isAuthenticated => _user != null;
+  bool get isAuthenticated => _user != null || _userData != null;
 
   // Définir l'utilisateur Firebase
   void setUser(User? user) {

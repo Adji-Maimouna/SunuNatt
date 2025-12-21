@@ -4,6 +4,7 @@ import '../services/auth_service.dart';
 import '../services/api_service.dart';
 import '../providers/user_provider.dart';
 import '../config/router.dart';
+import 'package:pin_code_fields/pin_code_fields.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -14,34 +15,107 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _firstNameController = TextEditingController();
-  final _lastNameController = TextEditingController();
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
+
+  // Controllers - initialisés dans initState
+  late final TextEditingController _phoneController;
+  late final TextEditingController _otpController;
+  late final TextEditingController _firstNameController;
+  late final TextEditingController _lastNameController;
+  late final TextEditingController _emailController;
+  late final TextEditingController _pinController;
+
   final AuthService _authService = AuthService();
   final ApiService _apiService = ApiService();
+
+  // State
+  int _currentStep = 0; // 0: Phone, 1: OTP, 2: Profile & PIN
   bool _isLoading = false;
-  bool _obscurePassword = true;
+  bool _obscurePin = true;
+  bool _isDisposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _phoneController = TextEditingController();
+    _otpController = TextEditingController();
+    _firstNameController = TextEditingController();
+    _lastNameController = TextEditingController();
+    _emailController = TextEditingController();
+    _pinController = TextEditingController();
+  }
 
   @override
   void dispose() {
+    _isDisposed = true;
+    _phoneController.dispose();
+    _otpController.dispose();
     _firstNameController.dispose();
     _lastNameController.dispose();
     _emailController.dispose();
-    _passwordController.dispose();
+    _pinController.dispose();
     super.dispose();
   }
 
-  Future<void> _register() async {
-    if (!_formKey.currentState!.validate()) return;
+  void _safeSetState(VoidCallback fn) {
+    if (!_isDisposed && mounted) {
+      setState(fn);
+    }
+  }
 
-    setState(() => _isLoading = true);
+  // Etape 1: Envoyer OTP
+  Future<void> _sendOTP() async {
+    if (_isDisposed) return;
 
-    final userCredential = await _authService.signUpWithEmailAndPassword(
-      email: _emailController.text.trim(),
-      password: _passwordController.text,
+    final phone = _phoneController.text;
+    if (phone.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Veuillez entrer un numéro de téléphone")),
+      );
+      return;
+    }
+
+    _safeSetState(() => _isLoading = true);
+
+    await _authService.sendOTP(
+      phoneNumber: phone,
+      onCodeSent: (verificationId) {
+        _safeSetState(() {
+          _isLoading = false;
+          _currentStep = 1;
+        });
+        if (!_isDisposed && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text("Code envoyé par SMS")),
+          );
+        }
+      },
       onError: (error) {
-        if (mounted) {
+        _safeSetState(() => _isLoading = false);
+        if (!_isDisposed && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(error), backgroundColor: Colors.red),
+          );
+        }
+      },
+    );
+  }
+
+  // Etape 2: Vérifier OTP
+  Future<void> _verifyOTP() async {
+    if (_isDisposed) return;
+
+    final otpCode = _otpController.text;
+    if (otpCode.length != 6) {
+      return;
+    }
+
+    _safeSetState(() => _isLoading = true);
+
+    final userCredential = await _authService.verifyOTP(
+      smsCode: otpCode,
+      onError: (error) {
+        _safeSetState(() => _isLoading = false);
+        if (!_isDisposed && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(error), backgroundColor: Colors.red),
           );
@@ -49,52 +123,104 @@ class _RegisterScreenState extends State<RegisterScreen> {
       },
     );
 
-    if (userCredential != null || AuthService.DEV_MODE) {
-      if (mounted) {
-        final userProvider = Provider.of<UserProvider>(context, listen: false);
-        userProvider.setUser(userCredential?.user);
-
-        try {
-          final userData = await _apiService.verifyFirebaseToken();
-
-          if (userData != null) {
-            final fullName =
-                '${_firstNameController.text.trim()} ${_lastNameController.text.trim()}';
-
-            final updatedUser = await _apiService.updateUserProfile(
-              userId: userData['id'],
-              name: fullName,
-              email: _emailController.text.trim(),
-            );
-
-            if (updatedUser != null) {
-              userProvider.setUserData(updatedUser);
-            } else {
-              userProvider.setUserData(userData);
-            }
-          }
-          print("Backend sync successful during registration");
-          Navigator.pushReplacementNamed(context, AppRouter.userInfo);
-        } catch (e) {
-          print("Erreur sync backend: $e");
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: const Text(
-                  "Inscription réussie. Mode hors ligne activé.",
-                ),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-              ),
-            );
-            Navigator.pushReplacementNamed(context, AppRouter.userInfo);
-          }
-        }
+    if (!_isDisposed && mounted) {
+      _safeSetState(() => _isLoading = false);
+      if (userCredential != null) {
+        _safeSetState(() => _currentStep = 2);
       }
     }
+  }
 
-    if (mounted) {
-      setState(() => _isLoading = false);
+  // Etape 3: Finaliser Inscription (Profil + PIN)
+  Future<void> _finalizeRegistration() async {
+    if (_isDisposed) return;
+
+    if (!_formKey.currentState!.validate()) return;
+
+    final pin = _pinController.text;
+    final firstName = _firstNameController.text.trim();
+    final lastName = _lastNameController.text.trim();
+    final email = _emailController.text.trim();
+
+    if (pin.length != 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Le PIN doit contenir 4 chiffres")),
+      );
+      return;
+    }
+
+    _safeSetState(() => _isLoading = true);
+
+    try {
+      print("=== DÉBUT FINALISATION INSCRIPTION ===");
+
+      // 1. Créer l'utilisateur en base via le token Firebase actuel
+      print("1. Vérification du token Firebase...");
+      final userData = await _apiService.verifyFirebaseToken();
+      print("   Résultat userData: $userData");
+
+      if (_isDisposed) return;
+
+      if (userData == null) {
+        throw Exception(
+            "Impossible de vérifier le token Firebase. Vérifiez votre connexion au backend.");
+      }
+
+      print("2. Mise à jour du profil...");
+      // 2. Mettre à jour le profil (Nom, Email optionnel)
+      final fullName = '$firstName $lastName';
+      print("   Nom complet: $fullName");
+
+      await _apiService.updateUserProfile(
+        userId: userData['id'],
+        name: fullName,
+        email: email.isNotEmpty ? email : null,
+      );
+
+      if (_isDisposed) return;
+      print("   Profil mis à jour avec succès");
+
+      // 3. Définir le PIN
+      print("3. Définition du PIN...");
+      print("   User ID: ${userData['id']}");
+      print("   PIN length: ${pin.length}");
+
+      final pinSuccess = await _apiService.setPin(userData['id'], pin);
+      print("   Résultat setPin: $pinSuccess");
+
+      if (_isDisposed) return;
+
+      if (!pinSuccess) {
+        throw Exception(
+            "Erreur lors de la définition du PIN. Vérifiez les logs du backend.");
+      }
+
+      print("4. Navigation vers l'accueil...");
+      // 4. Mettre à jour le Provider et Naviguer
+      if (!_isDisposed && mounted) {
+        final userProvider = Provider.of<UserProvider>(context, listen: false);
+        userProvider.setUser(_authService.currentUser); // User Firebase
+        userProvider.setUserData(userData);
+
+        Navigator.pushNamedAndRemoveUntil(
+            context, AppRouter.home, (route) => false);
+      }
+
+      print("=== FIN INSCRIPTION RÉUSSIE ===");
+    } catch (e) {
+      print("!!! ERREUR FINALISATION: $e");
+      if (!_isDisposed && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content:
+                Text("Erreur: ${e.toString().replaceAll('Exception: ', '')}"),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      _safeSetState(() => _isLoading = false);
     }
   }
 
@@ -107,156 +233,205 @@ class _RegisterScreenState extends State<RegisterScreen> {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.black),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () {
+            if (_currentStep > 0) {
+              setState(() => _currentStep--);
+            } else {
+              Navigator.pop(context);
+            }
+          },
+        ),
+        title: Text(
+          _currentStep == 0
+              ? "Numéro de téléphone"
+              : _currentStep == 1
+                  ? "Vérification"
+                  : "Profil & PIN",
+          style: const TextStyle(color: Colors.black),
         ),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Logo
-                Image.asset('assets/logo.png', height: 100),
-                const SizedBox(height: 20),
-                const Text(
-                  'Inscription',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 40),
+          child: Column(
+            children: [
+              Image.asset('assets/logo.png', height: 80),
+              const SizedBox(height: 30),
+              if (_currentStep == 0) _buildPhoneStep(),
+              if (_currentStep == 1) _buildOtpStep(),
+              if (_currentStep == 2) _buildProfileStep(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
-                // Prénom
-                TextFormField(
+  Widget _buildPhoneStep() {
+    return Column(
+      children: [
+        const Text(
+          "Entrez votre numéro pour continuer",
+          style: TextStyle(fontSize: 16, color: Colors.grey),
+        ),
+        const SizedBox(height: 20),
+        TextFormField(
+          controller: _phoneController,
+          keyboardType: TextInputType.phone,
+          decoration: InputDecoration(
+            labelText: 'Numéro de téléphone',
+            prefixIcon: const Icon(Icons.phone),
+            prefixText: "+221 ",
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        const SizedBox(height: 30),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _isLoading ? null : _sendOTP,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F8B4A),
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: _isLoading
+                ? const CircularProgressIndicator(color: Colors.white)
+                : const Text("Envoyer le code",
+                    style: TextStyle(fontSize: 16, color: Colors.white)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOtpStep() {
+    return Column(
+      children: [
+        Text(
+          "Code envoyé au +221 ${_phoneController.text}",
+          style: const TextStyle(fontSize: 16, color: Colors.grey),
+        ),
+        const SizedBox(height: 30),
+        PinCodeTextField(
+          appContext: context,
+          length: 6,
+          controller: _otpController,
+          onChanged: (value) {},
+          onCompleted: (value) => _verifyOTP(),
+          pinTheme: PinTheme(
+            shape: PinCodeFieldShape.box,
+            borderRadius: BorderRadius.circular(12),
+            fieldHeight: 50,
+            fieldWidth: 40,
+            activeFillColor: Colors.white,
+            selectedColor: const Color(0xFF0F8B4A),
+            inactiveColor: Colors.grey.shade300,
+          ),
+          keyboardType: TextInputType.number,
+        ),
+        const SizedBox(height: 30),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _isLoading ? null : _verifyOTP,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0F8B4A),
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: _isLoading
+                ? const CircularProgressIndicator(color: Colors.white)
+                : const Text("Vérifier",
+                    style: TextStyle(fontSize: 16, color: Colors.white)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProfileStep() {
+    return Form(
+      key: _formKey,
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: TextFormField(
                   controller: _firstNameController,
                   decoration: InputDecoration(
                     labelText: 'Prénom',
-                    prefixIcon: const Icon(Icons.person_outline),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                        borderRadius: BorderRadius.circular(12)),
                   ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre prénom';
-                    }
-                    return null;
-                  },
+                  validator: (v) => v!.isEmpty ? 'Requis' : null,
                 ),
-                const SizedBox(height: 16),
-
-                // Nom
-                TextFormField(
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextFormField(
                   controller: _lastNameController,
                   decoration: InputDecoration(
                     labelText: 'Nom',
-                    prefixIcon: const Icon(Icons.person_outline),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                        borderRadius: BorderRadius.circular(12)),
                   ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre nom';
-                    }
-                    return null;
-                  },
+                  validator: (v) => v!.isEmpty ? 'Requis' : null,
                 ),
-                const SizedBox(height: 16),
-
-                // Email
-                TextFormField(
-                  controller: _emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: InputDecoration(
-                    labelText: 'Email',
-                    prefixIcon: const Icon(Icons.email_outlined),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre email';
-                    }
-                    if (!value.contains('@')) {
-                      return 'Email invalide';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                // Mot de passe
-                TextFormField(
-                  controller: _passwordController,
-                  obscureText: _obscurePassword,
-                  decoration: InputDecoration(
-                    labelText: 'Mot de passe',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility
-                            : Icons.visibility_off,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre mot de passe';
-                    }
-                    if (value.length < 6) {
-                      return 'Le mot de passe doit contenir au moins 6 caractères';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 24),
-
-                // Bouton Inscription
-                ElevatedButton(
-                  onPressed: _isLoading ? null : _register,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF0F8B4A),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    elevation: 0,
-                  ),
-                  child: _isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 2,
-                          ),
-                        )
-                      : const Text(
-                          'S\'inscrire',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _emailController,
+            keyboardType: TextInputType.emailAddress,
+            decoration: InputDecoration(
+              labelText: 'Email (Optionnel)',
+              prefixIcon: const Icon(Icons.email_outlined),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
           ),
-        ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _pinController,
+            keyboardType: TextInputType.number,
+            obscureText: _obscurePin,
+            maxLength: 4,
+            decoration: InputDecoration(
+              labelText: 'Créer un code PIN (4 chiffres)',
+              prefixIcon: const Icon(Icons.lock),
+              suffixIcon: IconButton(
+                icon:
+                    Icon(_obscurePin ? Icons.visibility : Icons.visibility_off),
+                onPressed: () => setState(() => _obscurePin = !_obscurePin),
+              ),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            validator: (v) => v!.length != 4 ? '4 chiffres requis' : null,
+          ),
+          const SizedBox(height: 30),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: _isLoading ? null : _finalizeRegistration,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF0F8B4A),
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: _isLoading
+                  ? const CircularProgressIndicator(color: Colors.white)
+                  : const Text("Terminer",
+                      style: TextStyle(fontSize: 16, color: Colors.white)),
+            ),
+          ),
+        ],
       ),
     );
   }

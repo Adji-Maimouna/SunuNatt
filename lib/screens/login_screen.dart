@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../services/auth_service.dart';
+import '../config/router.dart';
 import '../services/api_service.dart';
 import '../providers/user_provider.dart';
-import '../config/router.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -14,80 +13,64 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _emailController = TextEditingController();
-  final _passwordController = TextEditingController();
-  final AuthService _authService = AuthService();
+  final _phoneController = TextEditingController();
+  final _pinController = TextEditingController();
   final ApiService _apiService = ApiService();
+
   bool _isLoading = false;
-  bool _obscurePassword = true;
+  bool _obscurePin = true;
+  String? _errorMessage;
 
   @override
   void dispose() {
-    _emailController.dispose();
-    _passwordController.dispose();
+    _phoneController.dispose();
+    _pinController.dispose();
     super.dispose();
   }
 
   Future<void> _login() async {
     if (!_formKey.currentState!.validate()) return;
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
 
-    final userCredential = await _authService.signInWithEmailAndPassword(
-      email: _emailController.text.trim(),
-      password: _passwordController.text,
-      onError: (error) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(error), backgroundColor: Colors.red),
-          );
-        }
-      },
-    );
-
-    if (userCredential != null || AuthService.DEV_MODE) {
-      // Connexion réussie (ou mockée en DEV)
-      // Connexion réussie (ou mockée en DEV)
-      if (mounted) {
-        // 1. D'abord définir l'utilisateur Firebase dans le Provider pour accès immédiat
-        final userProvider = Provider.of<UserProvider>(context, listen: false);
-        userProvider.setUser(userCredential?.user);
-
-        // 2. Tenter la synchronisation avec le backend en arrière-plan
-        try {
-          final userData = await _apiService.verifyFirebaseToken();
-          if (mounted) {
-            if (userData != null) {
-              userProvider.setUserData(userData);
-              print("Backend sync successful");
-            } else {
-              print("Backend sync returned null data");
-            }
-            // Navigation réussie avec données backend
-            Navigator.pushReplacementNamed(context, AppRouter.userInfo);
-          }
-        } catch (e) {
-          print("Erreur sync backend: $e");
-          // 3. Fallback: Backend inaccessible, on continue quand même
-          // L'utilisateur aura accès à l'app via ses données Firebase
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: const Text(
-                  "Mode hors ligne: Certaines fonctionnalités seront limitées.",
-                ),
-                backgroundColor: Colors.orange,
-                duration: const Duration(seconds: 3),
-              ),
-            );
-            Navigator.pushReplacementNamed(context, AppRouter.userInfo);
-          }
-        }
+    try {
+      // Formater le numéro de téléphone
+      String phone = _phoneController.text.trim();
+      if (!phone.startsWith('+')) {
+        phone = '+221$phone';
       }
-    }
 
-    if (mounted) {
-      setState(() => _isLoading = false);
+      // Connexion avec téléphone + PIN
+      final userData = await _apiService.loginWithPin(
+        phone,
+        _pinController.text,
+      );
+
+      if (mounted && userData != null) {
+        // Mettre à jour le provider
+        final userProvider = Provider.of<UserProvider>(context, listen: false);
+        userProvider.setUserData(userData);
+
+        // Naviguer vers la page d'accueil
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          AppRouter.userInfo, // Page principale après connexion
+          (route) => false,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -104,8 +87,6 @@ class _LoginScreenState extends State<LoginScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 40),
-                // Logo ou Titre
-                // Logo
                 Image.asset('assets/logo.png', height: 120),
                 const SizedBox(height: 8),
                 const Text(
@@ -113,64 +94,98 @@ class _LoginScreenState extends State<LoginScreen> {
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600),
                 ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Entrez votre numéro et votre code PIN',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, color: Colors.grey),
+                ),
                 const SizedBox(height: 40),
 
-                // Email
+                // Numéro de téléphone
                 TextFormField(
-                  controller: _emailController,
-                  keyboardType: TextInputType.emailAddress,
+                  controller: _phoneController,
+                  keyboardType: TextInputType.phone,
                   decoration: InputDecoration(
-                    labelText: 'Email',
-                    prefixIcon: const Icon(Icons.email_outlined),
+                    labelText: 'Numéro de téléphone',
+                    hintText: '77 XXX XX XX',
+                    prefixIcon: const Icon(Icons.phone),
+                    prefixText: "+221 ",
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
                   validator: (value) {
                     if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre email';
+                      return 'Requis';
                     }
-                    if (!value.contains('@')) {
-                      return 'Email invalide';
+                    if (value.length < 9) {
+                      return 'Numéro invalide';
                     }
                     return null;
                   },
                 ),
                 const SizedBox(height: 16),
 
-                // Mot de passe
+                // Code PIN
                 TextFormField(
-                  controller: _passwordController,
-                  obscureText: _obscurePassword,
+                  controller: _pinController,
+                  keyboardType: TextInputType.number,
+                  obscureText: _obscurePin,
+                  maxLength: 4,
                   decoration: InputDecoration(
-                    labelText: 'Mot de passe',
-                    prefixIcon: const Icon(Icons.lock_outline),
+                    labelText: 'Code PIN',
+                    prefixIcon: const Icon(Icons.lock),
                     suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility
-                            : Icons.visibility_off,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
+                      icon: Icon(_obscurePin
+                          ? Icons.visibility
+                          : Icons.visibility_off),
+                      onPressed: () =>
+                          setState(() => _obscurePin = !_obscurePin),
                     ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
+                    counterText: '', // Masquer le compteur
                   ),
                   validator: (value) {
                     if (value == null || value.isEmpty) {
-                      return 'Veuillez entrer votre mot de passe';
+                      return 'Requis';
                     }
-                    if (value.length < 6) {
-                      return 'Le mot de passe doit contenir au moins 6 caractères';
+                    if (value.length != 4) {
+                      return 'Le PIN doit contenir 4 chiffres';
                     }
                     return null;
                   },
                 ),
+
+                // Message d'erreur
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.error_outline,
+                            color: Colors.red.shade700, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorMessage!,
+                            style: TextStyle(
+                                color: Colors.red.shade700, fontSize: 14),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
                 const SizedBox(height: 24),
 
                 // Bouton Connexion
@@ -202,19 +217,21 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 24),
 
-                // Lien Inscription
+                // Lien vers inscription
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const Text("Pas encore de compte ?"),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.pushNamed(context, AppRouter.register);
-                      },
+                    const Text(
+                      "Pas encore de compte ? ",
+                      style: TextStyle(color: Colors.grey),
+                    ),
+                    GestureDetector(
+                      onTap: () =>
+                          Navigator.pushNamed(context, AppRouter.register),
                       child: const Text(
-                        'S\'inscrire',
+                        "S'inscrire",
                         style: TextStyle(
                           color: Color(0xFF0F8B4A),
                           fontWeight: FontWeight.bold,

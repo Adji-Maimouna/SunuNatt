@@ -23,6 +23,8 @@ switch ($requestMethod) {
             $controller->verifyPin();
         } elseif ($path === 'update-profile') {
             $controller->updateProfile();
+        } elseif ($path === 'login') {
+            $controller->loginWithPin();
         } else {
             http_response_code(404);
             echo json_encode([

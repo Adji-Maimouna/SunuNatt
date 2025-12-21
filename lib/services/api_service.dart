@@ -1,14 +1,46 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
 
 class ApiService {
-  // URL de base de l'API (à modifier selon votre configuration)
-  // URL de base de l'API
-  // Pour Android Emulator: 10.0.2.2
-  // Pour iOS Simulator / Web: localhost
-  static const String baseUrl = 'http://10.0.2.2/backend/api';
+  // ============================================
+  // CONFIGURATION DU BACKEND - À MODIFIER ICI
+  // ============================================
+
+  // Option 1: Émulateur Android → 10.0.2.2
+  // Option 2: Téléphone réel sur même réseau WiFi → IP de votre PC (ex: 192.168.1.6)
+  // Option 3: iOS Simulator / Web → localhost
+
+  // Mettez l'IP de votre PC ici si vous testez sur un téléphone réel :
+  static const String _pcIpAddress = '192.168.1.6';
+
+  // Chemin vers le backend (doit correspondre à votre configuration XAMPP/WAMP)
+  static const String _backendPath = '/backend/api';
+
+  // URL de base calculée automatiquement
+  static String get baseUrl {
+    try {
+      if (Platform.isAndroid) {
+        // Pour un téléphone réel, utilisez l'IP du PC
+        // Pour l'émulateur, utilisez 10.0.2.2
+        // Changez cette condition selon votre cas :
+        final bool useRealDevice = true; // ← CHANGEZ EN false pour l'émulateur
+
+        if (useRealDevice) {
+          return 'http://$_pcIpAddress$_backendPath';
+        } else {
+          return 'http://10.0.2.2$_backendPath';
+        }
+      } else if (Platform.isIOS) {
+        return 'http://localhost$_backendPath';
+      }
+    } catch (e) {
+      // Web ou autre
+    }
+    return 'http://localhost$_backendPath';
+  }
 
   final AuthService _authService = AuthService();
 
@@ -78,16 +110,28 @@ class ApiService {
   // Définir le PIN de l'utilisateur
   Future<bool> setPin(int userId, String pin) async {
     try {
+      print("API setPin - userId: $userId, pin length: ${pin.length}");
       final headers = await _getHeaders();
+      print("API setPin - Headers: $headers");
+
+      final body = json.encode({'user_id': userId, 'pin': pin});
+      print("API setPin - Body: $body");
+      print("API setPin - URL: $baseUrl/auth.php/set-pin");
 
       final response = await http.post(
         Uri.parse('$baseUrl/auth.php/set-pin'),
         headers: headers,
-        body: json.encode({'user_id': userId, 'pin': pin}),
+        body: body,
       );
 
+      print("API setPin - Status: ${response.statusCode}");
+      print("API setPin - Response: ${response.body}");
+
       final data = json.decode(response.body);
-      return response.statusCode == 200 && data['success'];
+      final success = response.statusCode == 200 && data['success'];
+      print("API setPin - Success: $success");
+
+      return success;
     } catch (e) {
       print('Erreur API setPin: $e');
       return false;
@@ -110,6 +154,34 @@ class ApiService {
     } catch (e) {
       print('Erreur API verifyPin: $e');
       return false;
+    }
+  }
+
+  // Connexion avec PIN (Nouvelle méthode de connexion)
+  Future<Map<String, dynamic>?> loginWithPin(String phone, String pin) async {
+    try {
+      final response = await http.post(
+        Uri.parse('$baseUrl/auth.php/login'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({'phone': phone, 'pin': pin}),
+      );
+
+      final data = json.decode(response.body);
+
+      if (response.statusCode == 200 && data['success']) {
+        final userData = data['data'];
+
+        // Sauvegarder l'ID utilisateur localement
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('user_id', userData['id']);
+
+        return userData;
+      } else {
+        throw Exception(data['message'] ?? 'Connexion échouée');
+      }
+    } catch (e) {
+      print('Erreur API loginWithPin: $e');
+      rethrow;
     }
   }
 

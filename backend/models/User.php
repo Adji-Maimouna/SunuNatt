@@ -163,5 +163,17 @@ class User {
             throw new Exception('Erreur lors de la recherche par email: ' . $e->getMessage());
         }
     }
+    // Récupérer un utilisateur par numéro de téléphone
+    public function getByPhone($phoneNumber) {
+        try {
+            $stmt = $this->db->query(
+                "SELECT id, firebase_uid, phone_number, name, email FROM users WHERE phone_number = ?",
+                [$phoneNumber]
+            );
+            return $stmt->fetch();
+        } catch(Exception $e) {
+            throw new Exception('Erreur lors de la recherche par téléphone: ' . $e->getMessage());
+        }
+    }
 }
 ?>
